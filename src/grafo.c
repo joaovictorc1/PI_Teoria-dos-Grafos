@@ -1,68 +1,63 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include "include/grafo.h"
+#include "grafo.h"
 
-static No* criar_no(int destino, double peso) {
-    No* novo_no = malloc(sizeof(No));
-
-    if (novo_no == NULL) {
-        return NULL;
-    }
-
-    novo_no->destino = destino;
-    novo_no->peso = peso;
-    novo_no->proximo = NULL;
-
-    return novo_no;
-}
-
-Grafo* criar_grafo(int num_vertices) {
+Grafo* inicializar_grafo() {
     Grafo* g = (Grafo*) malloc(sizeof(Grafo));
-    g->num_vertices = num_vertices;
-    g->num_arestas = 0;
-    g->listas_adj = (No**) malloc(num_vertices * sizeof(No*));
-
-    for (int i = 0; i < num_vertices; i++) {
+    for (int i = 0; i < MAX_ID; i++) {
         g->listas_adj[i] = NULL;
+        g->grau[i] = 0;
     }
-
+    g->num_arestas_lidas = 0;
+    g->maior_id_lido = 0;
     return g;
 }
 
-void adicionar_aresta(
-    Grafo* g,
-    int origem,
-    int destino,
-    double peso
-) {
-    if (!g || origem < 0 || destino < 0 ||
-        origem >= g->num_vertices ||
-        destino >= g->num_vertices) {
+void inserir_aresta(Grafo* g, int u, int v, int peso) {
+    if (u >= MAX_ID || v >= MAX_ID) {
+        printf("ERRO CRÍTICO: Tentativa de inserir ID muito alto (u=%d, v=%d). Aumente o MAX_ID!\n", u, v);
         return;
     }
 
-    No* novo_origem = criar_no(destino, peso);
-    No* novo_destino = criar_no(origem, peso);
+    No* novo_v = (No*) malloc(sizeof(No));
+    novo_v->destino = v;
+    novo_v->peso = peso;
+    novo_v->proximo = g->listas_adj[u];
+    g->listas_adj[u] = novo_v;
+    g->grau[u]++;
 
-    if (!novo_origem || !novo_destino) {
-        free(novo_origem);
-        free(novo_destino);
+    No* novo_u = (No*) malloc(sizeof(No));
+    novo_u->destino = u;
+    novo_u->peso = peso;
+    novo_u->proximo = g->listas_adj[v];
+    g->listas_adj[v] = novo_u;
+    g->grau[v]++;
+        if (u > g->maior_id_lido) g->maior_id_lido = u;
+        if (v > g->maior_id_lido) g->maior_id_lido = v;
+    g->num_arestas_lidas++;
+}
+
+void carregar_grafo(Grafo* g, const char* nome_arquivo) {
+    FILE* arquivo = fopen(nome_arquivo, "r");
+    if (!arquivo) {
+        printf("Erro ao abrir %s\n", nome_arquivo);
         return;
     }
 
-    novo_origem->proximo = g->listas_adj[origem];
-    g->listas_adj[origem] = novo_origem;
+    char linha[256];
+    while (fgets(linha, sizeof(linha), arquivo)) {
+        if (linha[0] == '#') continue; 
 
-    novo_destino->proximo = g->listas_adj[destino];
-    g->listas_adj[destino] = novo_destino;
-
-    g->num_arestas++;
+        int u, v, peso;
+        if (sscanf(linha, "%d %d %d", &u, &v, &peso) == 3) {
+            inserir_aresta(g, u, v, peso);
+        }
+    }
+    fclose(arquivo);
 }
 
 void liberar_grafo(Grafo* g) {
-    if (!g) return;
-
-    for (int i = 0; i < g->num_vertices; i++) {
+    for (int i = 0; i < MAX_ID; i++) {
         No* atual = g->listas_adj[i];
         while (atual != NULL) {
             No* temp = atual;
@@ -70,7 +65,5 @@ void liberar_grafo(Grafo* g) {
             free(temp);
         }
     }
-
-    free(g->listas_adj);
     free(g);
 }
