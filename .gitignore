@@ -1,0 +1,13 @@
+# Binários e objetos compilados
+obj/*.o
+bin/*
+!bin/.gitkeep
+!obj/.gitkeep
+*.exe
+*.out
+*.o
+
+# Arquivos temporários de sistema e IDEs
+.vscode/
+*.DS_Store
+Thumbs.db
