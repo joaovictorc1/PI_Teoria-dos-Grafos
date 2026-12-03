@@ -14,6 +14,7 @@ typedef struct {
 
 typedef struct {
     bool alvo_encontrado;
+    bool sucesso;
     bool eh_articulacao;
     int componentes_antes;
     int componentes_depois;
@@ -22,7 +23,16 @@ typedef struct {
     int vertices_desconectados_da_comp;
 } ResultadoAtaque;
 
-ResultadoTarjan identificar_articulacoes_tarjan(const Grafo* g, MetricasExecucao* m, bool verboso);
-ResultadoAtaque simular_ataque_roteador(const Grafo* g, int id_snap_atacado, bool verboso);
+ResultadoTarjan identificar_articulacoes_tarjan(
+    const Grafo* g,
+    MetricasExecucao* m,
+    bool verboso
+);
+
+ResultadoAtaque simular_ataque_roteador(
+    const Grafo* g,
+    int id_snap_atacado,
+    bool verboso
+);
 
 #endif
