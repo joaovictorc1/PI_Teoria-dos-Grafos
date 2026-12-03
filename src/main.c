@@ -4,49 +4,109 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <limits.h>
+
 #include "grafo.h"
 #include "metricas.h"
 #include "analise_topologica.h"
 #include "otimizacao.h"
 
-/* Quando migrar para o Rocketfuel, altere apenas esta macro: */
 #define DATASET_PADRAO "data/CA-GrQc_com_pesos.txt"
+#define MAX_TAMANHOS_BENCHMARK 12
 
 typedef struct {
     const char* dataset;
     int max_vertices;
     bool n_definido;
     TipoEstrutura estrutura;
+    bool estrutura_definida;
     bool modo_benchmark;
     bool permitir_matriz_grande;
     int ataque_id_snap;
     bool ataque_definido;
-    bool exibir_hardware;
     const char* arquivo_csv;
 } ConfigCLI;
 
 static bool parse_int_seguro(const char* str, int min_val, int* out) {
-    if (!str || *str == '\0') return false;
+    if (!str || !*str || !out) return false;
+
     errno = 0;
     char* fim = NULL;
-    long val = strtol(str, &fim, 10);
-    if (errno != 0 || fim == str || *fim != '\0') return false;
-    if (val < min_val || val > INT_MAX) return false;
-    *out = (int)val;
+    long valor = strtol(str, &fim, 10);
+
+    if (errno == ERANGE || fim == str || !fim || *fim != '\0') return false;
+    if (valor < min_val || valor > INT_MAX) return false;
+
+    *out = (int)valor;
+    return true;
+}
+
+static bool obter_valor_argumento(int argc, char* argv[], int* indice,
+                                  const char** valor, const char* opcao) {
+    if (!indice || !valor || *indice + 1 >= argc ||
+        argv[*indice + 1] == NULL || argv[*indice + 1][0] == '\0') {
+        fprintf(stderr, "[ERRO] Valor ausente para %s.\n", opcao);
+        return false;
+    }
+
+    *valor = argv[++(*indice)];
     return true;
 }
 
 static void imprimir_uso(const char* prog) {
     printf("Uso: %s [opcoes]\n", prog);
-    printf("  --dataset <caminho>    Caminho do dataset (padrao: %s)\n", DATASET_PADRAO);
-    printf("  -n <N>                 Numero de vertices via subgrafo BFS (0 = grafo completo)\n");
+    printf("  --dataset <caminho>    Dataset de entrada (padrao: %s)\n", DATASET_PADRAO);
+    printf("  -n <N>                 Numero maximo de vertices; 0 = dataset completo\n");
     printf("  --estrutura <tipo>     lista | matriz (padrao: lista)\n");
-    printf("  --ataque <id_snap>     Simula indisponibilidade de um roteador especifico\n");
-    printf("  --benchmark            Executa bateria experimental escalonada (incompativel com -n/--ataque)\n");
-    printf("  --csv <arquivo>        Exporta metricas experimentais para CSV\n");
-    printf("  --matriz-grande        Permite matriz acima de 512 MB (use com cautela)\n");
-    printf("  --hardware             Exibe especificacoes de CPU/RAM/SO no inicio\n");
-    printf("  -h, --help             Exibe esta mensagem de ajuda\n");
+    printf("  --ataque <id>          Simula indisponibilidade de um ID original do dataset\n");
+    printf("  --benchmark            Executa testes crescentes nas duas estruturas\n");
+    printf("  --csv <arquivo>        Exporta metricas para CSV\n");
+    printf("  --matriz-grande        Remove o limite preventivo de 512 MiB da matriz\n");
+    printf("  -h, --help             Exibe esta ajuda\n");
+    printf("\nObservacao: --benchmark nao pode ser combinado com -n, --estrutura ou --ataque.\n");
+}
+
+static int ler_vertices_declarados(const char* caminho) {
+    if (!caminho) return -1;
+
+    FILE* arquivo = fopen(caminho, "r");
+    if (!arquivo) return -1;
+
+    char linha[512];
+    int vertices = -1;
+
+    while (fgets(linha, sizeof(linha), arquivo)) {
+        int valor = 0;
+        if ((sscanf(linha, "# Nodes: %d", &valor) == 1 ||
+             sscanf(linha, "# nodes: %d", &valor) == 1) && valor > 0) {
+            vertices = valor;
+            break;
+        }
+    }
+
+    if (fclose(arquivo) != 0) {
+        fprintf(stderr, "[AVISO] Nao foi possivel fechar o dataset apos ler o cabecalho.\n");
+    }
+
+    return vertices;
+}
+
+static int montar_tamanhos_benchmark(const char* dataset,
+                                     int tamanhos[MAX_TAMANHOS_BENCHMARK]) {
+    static const int tamanhos_base[] = {10, 15, 20, 25, 100, 500, 1000, 2000, 4000};
+    const int qtd_base = (int)(sizeof(tamanhos_base) / sizeof(tamanhos_base[0]));
+    int vertices_declarados = ler_vertices_declarados(dataset);
+    int count = 0;
+
+    for (int i = 0; i < qtd_base && count < MAX_TAMANHOS_BENCHMARK - 1; i++) {
+        if (vertices_declarados > 0 && tamanhos_base[i] >= vertices_declarados) {
+            break;
+        }
+        tamanhos[count++] = tamanhos_base[i];
+    }
+
+    /* 0 representa a instancia completa do dataset */
+    tamanhos[count++] = 0;
+    return count;
 }
 
 static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura tipo,
@@ -77,9 +137,8 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
     /* ==================== FASE I: TOPOLOGIA E CONECTIVIDADE ==================== */
     ResultadoTarjan r_tarjan = identificar_articulacoes_tarjan(g, &m, verboso);
 
-    /* Todo grafo nao vazio possui pelo menos 1 componente conexa; 0 indica falha interna/OOM */
-    if (r_tarjan.componentes_conexas <= 0) {
-        fprintf(stderr, "[ERRO] Falha de execucao/alocacao no algoritmo de Tarjan (N=%d).\n",
+    if (r_tarjan.componentes_conexas < 1 || r_tarjan.componentes_conexas > g->num_vertices) {
+        fprintf(stderr, "[ERRO] Falha interna/alocacao no algoritmo de Tarjan (N=%d).\n",
                 g->num_vertices);
         liberar_grafo(g);
         return false;
@@ -95,8 +154,8 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
 
         if (alvo >= 0) {
             ResultadoAtaque r_atq = simular_ataque_roteador(g, alvo, true);
-            if (!r_atq.alvo_encontrado) {
-                fprintf(stderr, "[ERRO] Falha na simulacao de indisponibilidade para ID %d.\n", alvo);
+            if (!r_atq.alvo_encontrado || r_atq.componentes_antes < 1 || r_atq.componentes_depois < 0) {
+                fprintf(stderr, "[ERRO] Simulacao de indisponibilidade inconsistente para ID %d.\n", alvo);
                 liberar_grafo(g);
                 return false;
             }
@@ -106,12 +165,10 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
     /* ==================== FASE II: OTIMIZACAO E COMPLEXIDADE =================== */
     ResultadoKruskal r_kruskal = projetar_backbone_kruskal(g, &m, verboso);
 
-    /* Validacao matematica: em qualquer grafo, |E_FGM| == |V| - C */
     int arestas_esperadas_fgm = g->num_vertices - r_tarjan.componentes_conexas;
     if (r_kruskal.arestas_mst != arestas_esperadas_fgm) {
-        fprintf(stderr, "[ERRO] Inconsistencia no Kruskal: obtido %d arestas, esperado %d (|V|-C = %d-%d).\n",
-                r_kruskal.arestas_mst, arestas_esperadas_fgm,
-                g->num_vertices, r_tarjan.componentes_conexas);
+        fprintf(stderr, "[ERRO] Inconsistencia no Kruskal: %d arestas obtidas, esperado %d (|V|-C).\n",
+                r_kruskal.arestas_mst, arestas_esperadas_fgm);
         liberar_grafo(g);
         return false;
     }
@@ -128,9 +185,8 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
         return false;
     }
 
-    /* Validacao matematica: a heuristica nunca pode usar menos vertices que o otimo exato */
     if (vc_exato.executado && vc_guloso.total_firewalls < vc_exato.total_firewalls) {
-        fprintf(stderr, "[ERRO] Inconsistencia no Vertex Cover: guloso (%d) < exato (%d).\n",
+        fprintf(stderr, "[ERRO] Inconsistencia matematica: guloso (%d) < exato (%d).\n",
                 vc_guloso.total_firewalls, vc_exato.total_firewalls);
         liberar_resultado_vc(&vc_guloso);
         liberar_resultado_vc(&vc_exato);
@@ -189,8 +245,8 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
             vc_guloso.total_firewalls, csv_fw_exato
         );
 
-        if (escritos < 0) {
-            fprintf(stderr, "[ERRO] Falha de escrita ao gravar linha no arquivo CSV.\n");
+        if (escritos < 0 || fflush(csv) != 0) {
+            fprintf(stderr, "[ERRO] Falha de escrita ao gravar no arquivo CSV.\n");
             liberar_resultado_vc(&vc_guloso);
             liberar_resultado_vc(&vc_exato);
             liberar_grafo(g);
@@ -212,39 +268,36 @@ int main(int argc, char* argv[]) {
         ESTRUTURA_LISTA,
         false,
         false,
-        -1,
         false,
+        -1,
         false,
         NULL
     };
 
     for (int i = 1; i < argc; i++) {
+        const char* val = NULL;
         if (strcmp(argv[i], "--dataset") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "[ERRO] --dataset exige o caminho do arquivo.\n");
-                return EXIT_FAILURE;
-            }
-            cfg.dataset = argv[++i];
+            if (!obter_valor_argumento(argc, argv, &i, &val, "--dataset")) return EXIT_FAILURE;
+            cfg.dataset = val;
         } else if (strcmp(argv[i], "-n") == 0) {
-            if (i + 1 >= argc || !parse_int_seguro(argv[++i], 0, &cfg.max_vertices)) {
+            if (!obter_valor_argumento(argc, argv, &i, &val, "-n") ||
+                !parse_int_seguro(val, 0, &cfg.max_vertices)) {
                 fprintf(stderr, "[ERRO] Valor invalido para -n.\n");
                 return EXIT_FAILURE;
             }
             cfg.n_definido = true;
         } else if (strcmp(argv[i], "--estrutura") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "[ERRO] --estrutura exige 'lista' ou 'matriz'.\n");
-                return EXIT_FAILURE;
-            }
-            const char* t = argv[++i];
-            if (strcmp(t, "matriz") == 0) cfg.estrutura = ESTRUTURA_MATRIZ;
-            else if (strcmp(t, "lista") == 0) cfg.estrutura = ESTRUTURA_LISTA;
+            if (!obter_valor_argumento(argc, argv, &i, &val, "--estrutura")) return EXIT_FAILURE;
+            if (strcmp(val, "matriz") == 0) cfg.estrutura = ESTRUTURA_MATRIZ;
+            else if (strcmp(val, "lista") == 0) cfg.estrutura = ESTRUTURA_LISTA;
             else {
-                fprintf(stderr, "[ERRO] Estrutura invalida: '%s' (use lista ou matriz).\n", t);
+                fprintf(stderr, "[ERRO] Estrutura invalida: '%s' (use lista ou matriz).\n", val);
                 return EXIT_FAILURE;
             }
+            cfg.estrutura_definida = true;
         } else if (strcmp(argv[i], "--ataque") == 0) {
-            if (i + 1 >= argc || !parse_int_seguro(argv[++i], 0, &cfg.ataque_id_snap)) {
+            if (!obter_valor_argumento(argc, argv, &i, &val, "--ataque") ||
+                !parse_int_seguro(val, 0, &cfg.ataque_id_snap)) {
                 fprintf(stderr, "[ERRO] ID invalido para --ataque.\n");
                 return EXIT_FAILURE;
             }
@@ -253,14 +306,9 @@ int main(int argc, char* argv[]) {
             cfg.modo_benchmark = true;
         } else if (strcmp(argv[i], "--matriz-grande") == 0) {
             cfg.permitir_matriz_grande = true;
-        } else if (strcmp(argv[i], "--hardware") == 0) {
-            cfg.exibir_hardware = true;
         } else if (strcmp(argv[i], "--csv") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "[ERRO] --csv exige o caminho do arquivo de saida.\n");
-                return EXIT_FAILURE;
-            }
-            cfg.arquivo_csv = argv[++i];
+            if (!obter_valor_argumento(argc, argv, &i, &val, "--csv")) return EXIT_FAILURE;
+            cfg.arquivo_csv = val;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             imprimir_uso(argv[0]);
             return EXIT_SUCCESS;
@@ -271,13 +319,9 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (cfg.modo_benchmark && (cfg.n_definido || cfg.ataque_definido)) {
-        fprintf(stderr, "[ERRO] --benchmark nao pode ser combinado com -n ou --ataque.\n");
+    if (cfg.modo_benchmark && (cfg.n_definido || cfg.estrutura_definida || cfg.ataque_definido)) {
+        fprintf(stderr, "[ERRO] --benchmark nao pode ser combinado com -n, --estrutura ou --ataque.\n");
         return EXIT_FAILURE;
-    }
-
-    if (cfg.exibir_hardware) {
-        //imprimir_cabecalho_hardware();
     }
 
     FILE* csv = NULL;
@@ -297,38 +341,29 @@ int main(int argc, char* argv[]) {
     bool tudo_ok = true;
 
     if (cfg.modo_benchmark) {
-        const int tamanhos[] = {10, 15, 20, 25, 100, 500, 1000, 2000, 4000, 0};
-        int qtd = (int)(sizeof(tamanhos) / sizeof(tamanhos[0]));
-        int ultimo_v_executado = -1;
+        int tamanhos[MAX_TAMANHOS_BENCHMARK];
+        int qtd = montar_tamanhos_benchmark(cfg.dataset, tamanhos);
+        int ultimo_v = -1;
 
-        printf("\n=== PROTOCOLO EXPERIMENTAL (TESTE DE ESTRESSE ESCALONADO) ===\n");
+        printf("\n=== PROTOCOLO EXPERIMENTAL (BENCHMARK ADAPTATIVO) ===\n");
         for (int i = 0; i < qtd; i++) {
             int n_alvo = tamanhos[i];
-            /* Evita executar instancias repetidas quando o dataset possui menos vertices que n_alvo */
-            if (ultimo_v_executado > 0 && n_alvo > ultimo_v_executado) {
-                continue;
-            }
+            if (ultimo_v > 0 && n_alvo > ultimo_v) continue;
 
-            int v_real_lista = -1;
+            int v_real = -1;
             if (!executar_experimento(cfg.dataset, n_alvo, ESTRUTURA_LISTA,
-                                      cfg.permitir_matriz_grande, -1, false, csv,
-                                      &v_real_lista)) {
+                                      cfg.permitir_matriz_grande, -1, false, csv, &v_real)) {
                 tudo_ok = false;
                 break;
             }
-
             if (!executar_experimento(cfg.dataset, n_alvo, ESTRUTURA_MATRIZ,
-                                      cfg.permitir_matriz_grande, -1, false, csv,
-                                      NULL)) {
+                                      cfg.permitir_matriz_grande, -1, false, csv, NULL)) {
                 tudo_ok = false;
                 break;
             }
 
-            ultimo_v_executado = v_real_lista;
-            if (n_alvo > 0 && v_real_lista < n_alvo) {
-                /* Ja atingiu o tamanho total do dataset; encerra o loop sem duplicar o grafo completo */
-                break;
-            }
+            ultimo_v = v_real;
+            if (n_alvo > 0 && v_real < n_alvo) break;
         }
     } else {
         tudo_ok = executar_experimento(cfg.dataset, cfg.max_vertices, cfg.estrutura,
@@ -343,8 +378,6 @@ int main(int argc, char* argv[]) {
         }
         if (tudo_ok) {
             printf("\n[OK] Resultados exportados com sucesso para %s\n", cfg.arquivo_csv);
-        } else {
-            fprintf(stderr, "\n[AVISO] Benchmark interrompido por erro; CSV pode estar parcial.\n");
         }
     }
 
