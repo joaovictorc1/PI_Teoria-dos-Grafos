@@ -37,13 +37,27 @@ void liberar_resultado_vc(ResultadoVC* res) {
 
 ResultadoKruskal projetar_backbone_kruskal(const Grafo* g, MetricasExecucao* m, bool verboso) {
     ResultadoKruskal res = {0, 0, false};
-    if (!g || g->num_vertices <= 0 || g->num_arestas <= 0) return res;
+    if (!g || g->num_vertices <= 0) return res;
 
     double t_ini = tempo_atual_ms();
+    int V = g->num_vertices;
+
+    /* Caso de borda: grafo sem arestas (ex: V=1 possui arvore geradora trivial) */
+    if (g->num_arestas <= 0) {
+        res.eh_agm = (V == 1);
+        double t_fim = tempo_atual_ms();
+        if (m) m->tempo_kruskal_ms = t_fim - t_ini;
+        if (verboso) {
+            printf("\n--- FASE II: PROJETO DE BACKBONE (KRUSKAL %s) ---\n",
+                   res.eh_agm ? "AGM - Grafo Conexo" : "FGM - Floresta Desconexa");
+            printf("Conexoes selecionadas: 0 (componentes: %d)\n", V);
+            printf("Custo total de fibra : 0 u.m.\n");
+        }
+        return res;
+    }
 
     int num_arestas = 0;
     Aresta* todas_arestas = extrair_arestas_unicas(g, &num_arestas);
-    int V = g->num_vertices;
     int* pai = (int*)malloc((size_t)V * sizeof(int));
     int* rank = (int*)calloc((size_t)V, sizeof(int));
 
@@ -72,7 +86,7 @@ ResultadoKruskal projetar_backbone_kruskal(const Grafo* g, MetricasExecucao* m, 
         }
     }
 
-    res.eh_arvore_unica = (res.arestas_mst == V - 1);
+    res.eh_agm = (res.arestas_mst == V - 1);
 
     double t_fim = tempo_atual_ms();
     if (m) m->tempo_kruskal_ms = t_fim - t_ini;
@@ -80,7 +94,7 @@ ResultadoKruskal projetar_backbone_kruskal(const Grafo* g, MetricasExecucao* m, 
     if (verboso) {
         int comps_estimadas = V - res.arestas_mst;
         printf("\n--- FASE II: PROJETO DE BACKBONE (KRUSKAL %s) ---\n",
-               res.eh_arvore_unica ? "AGM - Arvore Unica" : "FGM - Floresta Desconexa");
+               res.eh_agm ? "AGM - Grafo Conexo" : "FGM - Floresta Desconexa");
         printf("Conexoes selecionadas: %d (componentes: %d)\n",
                res.arestas_mst, comps_estimadas);
         printf("Custo total de fibra : %ld u.m.\n", res.custo_total);
@@ -195,7 +209,7 @@ ResultadoVC alocar_firewalls_guloso(const Grafo* g, MetricasExecucao* m, bool ve
     res.ids_firewalls = lista_ids;
 
     if (verboso) {
-        printf("\n--- FASE II: ALOCACAO DE FIREWALLS (COBERTURA DE VERTICE GULOSA) ---\n");
+        printf("\n--- FASE II: ALOCACAO DE FIREWALLS (VERTEX COVER GULOSO) ---\n");
         printf("Firewalls necessarios : %d / %d roteadores (%.2f%%)\n",
                total_firewalls, V, (100.0 * total_firewalls) / V);
         printf("Validacao cobertura   : %s\n", ok ? "OK (100% das arestas cobertas)" : "FALHA");
@@ -251,7 +265,7 @@ ResultadoVC alocar_firewalls_exato(const Grafo* g, MetricasExecucao* m, bool ver
 
     if (g->num_vertices > 25) {
         if (verboso) {
-            printf("[INFO] COBERTURA DE VERTICE Exata omitida (restrita a N <= 25 devido a complexidade O(2^k)).\n");
+            printf("[INFO] Vertex Cover Exato omitido (restrito a N <= 25 devido a complexidade O(2^k)).\n");
         }
         return res;
     }
@@ -259,13 +273,12 @@ ResultadoVC alocar_firewalls_exato(const Grafo* g, MetricasExecucao* m, bool ver
     res.executado = true;
     double t_ini = tempo_atual_ms();
 
-    /* Grafo sem arestas exige 0 firewalls */
     if (g->num_arestas == 0) {
         res.sucesso = true;
         res.total_firewalls = 0;
         if (m) m->tempo_vc_exato_ms = tempo_atual_ms() - t_ini;
         if (verboso) {
-            printf("\n--- FASE II: COBERTURA DE VERTICE EXATA (INSTANCIA N <= 25) ---\n");
+            printf("\n--- FASE II: VERTEX COVER EXATO (INSTANCIA N <= 25) ---\n");
             printf("Solucao otima exata   : 0 firewalls (grafo sem arestas)\n");
         }
         return res;
@@ -292,7 +305,6 @@ ResultadoVC alocar_firewalls_exato(const Grafo* g, MetricasExecucao* m, bool ver
         return res;
     }
 
-    /* Inicializa melhor_conj com todos os vertices como limite superior valido */
     for (int i = 0; i < V; i++) melhor_conj[i] = true;
     int melhor = V;
 
@@ -322,7 +334,7 @@ ResultadoVC alocar_firewalls_exato(const Grafo* g, MetricasExecucao* m, bool ver
     res.total_firewalls = melhor;
 
     if (verboso) {
-        printf("\n--- FASE II: COBERTURA DE VERTICE EXATA (INSTANCIA PEQUENA N <= 25) ---\n");
+        printf("\n--- FASE II: VERTEX COVER EXATO (INSTANCIA PEQUENA N <= 25) ---\n");
         printf("Solucao otima exata   : %d firewalls\n", melhor);
         printf("Roteadores otimos     : ");
         for (int i = 0; i < melhor; i++) {

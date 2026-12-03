@@ -104,7 +104,6 @@ static int montar_tamanhos_benchmark(const char* dataset,
         tamanhos[count++] = tamanhos_base[i];
     }
 
-    /* 0 representa a instancia completa do dataset */
     tamanhos[count++] = 0;
     return count;
 }
@@ -134,7 +133,6 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
     m.mem_estrutura_bytes = g->bytes_alocados;
     m.mem_pico_algoritmos_bytes = g->bytes_alocados;
 
-    /* ==================== FASE I: TOPOLOGIA E CONECTIVIDADE ==================== */
     ResultadoTarjan r_tarjan = identificar_articulacoes_tarjan(g, &m, verboso);
 
     if (r_tarjan.componentes_conexas < 1 || r_tarjan.componentes_conexas > g->num_vertices) {
@@ -162,7 +160,6 @@ static bool executar_experimento(const char* dataset, int n_alvo, TipoEstrutura 
         }
     }
 
-    /* ==================== FASE II: OTIMIZACAO E COMPLEXIDADE =================== */
     ResultadoKruskal r_kruskal = projetar_backbone_kruskal(g, &m, verboso);
 
     int arestas_esperadas_fgm = g->num_vertices - r_tarjan.componentes_conexas;
@@ -331,7 +328,7 @@ int main(int argc, char* argv[]) {
             fprintf(stderr, "[ERRO] Nao foi possivel criar CSV: %s\n", cfg.arquivo_csv);
             return EXIT_FAILURE;
         }
-        if (fprintf(csv, "estrutura,V,E,V_mais_E,carga_ms,tarjan_ms,kruskal_ms,vc_guloso_ms,vc_exato_ms,mem_estrutura_bytes,mem_pico_bytes,articulacoes,componentes,mst_arestas,mst_custo,fw_guloso,fw_exato\n") < 0) {
+        if (fprintf(csv, "estrutura,V,E,V_mais_E,carga_ms,tarjan_ms,kruskal_ms,vc_guloso_ms,vc_exato_ms,mem_estrutura_bytes,mem_pico_estrutura_auxiliar_bytes,articulacoes,componentes,mst_arestas,mst_custo,fw_guloso,fw_exato\n") < 0) {
             fprintf(stderr, "[ERRO] Falha ao escrever cabecalho do CSV.\n");
             fclose(csv);
             return EXIT_FAILURE;
@@ -343,12 +340,10 @@ int main(int argc, char* argv[]) {
     if (cfg.modo_benchmark) {
         int tamanhos[MAX_TAMANHOS_BENCHMARK];
         int qtd = montar_tamanhos_benchmark(cfg.dataset, tamanhos);
-        int ultimo_v = -1;
 
         printf("\n=== PROTOCOLO EXPERIMENTAL (BENCHMARK ADAPTATIVO) ===\n");
         for (int i = 0; i < qtd; i++) {
             int n_alvo = tamanhos[i];
-            if (ultimo_v > 0 && n_alvo > ultimo_v) continue;
 
             int v_real = -1;
             if (!executar_experimento(cfg.dataset, n_alvo, ESTRUTURA_LISTA,
@@ -362,8 +357,9 @@ int main(int argc, char* argv[]) {
                 break;
             }
 
-            ultimo_v = v_real;
-            if (n_alvo > 0 && v_real < n_alvo) break;
+            if (n_alvo > 0 && v_real < n_alvo) {
+                break;
+            }
         }
     } else {
         tudo_ok = executar_experimento(cfg.dataset, cfg.max_vertices, cfg.estrutura,

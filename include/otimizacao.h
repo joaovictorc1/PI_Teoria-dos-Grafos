@@ -8,7 +8,7 @@
 typedef struct {
     int arestas_mst;
     long custo_total;
-    bool eh_arvore_unica;
+    bool eh_agm;
 } ResultadoKruskal;
 
 typedef struct {

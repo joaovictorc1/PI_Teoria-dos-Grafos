@@ -28,7 +28,7 @@ obj/test_suite.o: tests/test_suite.c
 
 run: $(TARGET)
 	./$(TARGET) --estrutura lista
-
+	
 benchmark: $(TARGET)
 	@mkdir -p docs
 	./$(TARGET) --benchmark --csv docs/resultados_sbc.csv
