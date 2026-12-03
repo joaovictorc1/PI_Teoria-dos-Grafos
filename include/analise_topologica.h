@@ -1,6 +1,7 @@
 #ifndef ANALISE_TOPOLOGICA_H
 #define ANALISE_TOPOLOGICA_H
 
+#include <stdbool.h>
 #include "grafo.h"
 #include "metricas.h"
 
@@ -11,7 +12,17 @@ typedef struct {
     int top_roteadores_grau[5];
 } ResultadoTarjan;
 
+typedef struct {
+    bool alvo_encontrado;
+    bool eh_articulacao;
+    int componentes_antes;
+    int componentes_depois;
+    int tamanho_comp_original;
+    int maior_subcomp_restante;
+    int vertices_desconectados_da_comp;
+} ResultadoAtaque;
+
 ResultadoTarjan identificar_articulacoes_tarjan(const Grafo* g, MetricasExecucao* m, bool verboso);
-void simular_ataque_roteador(const Grafo* g, int id_snap_atacado);
+ResultadoAtaque simular_ataque_roteador(const Grafo* g, int id_snap_atacado, bool verboso);
 
 #endif

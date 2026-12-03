@@ -9,11 +9,11 @@ typedef struct {
     double tempo_kruskal_ms;
     double tempo_vc_guloso_ms;
     double tempo_vc_exato_ms;
-
     size_t mem_estrutura_bytes;
     size_t mem_tarjan_aux_bytes;
     size_t mem_kruskal_aux_bytes;
     size_t mem_vc_aux_bytes;
+    size_t mem_vc_exato_aux_bytes;
     size_t mem_pico_algoritmos_bytes;
 } MetricasExecucao;
 

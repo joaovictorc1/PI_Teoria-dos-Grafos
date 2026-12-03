@@ -1,9 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <limits.h>
 #include "grafo.h"
 
-/* Limite preventivo para Matriz O(V^2): ~512 MB (evita travamento/OOM no Windows) */
 #define LIMITE_MATRIZ_BYTES (512ULL * 1024ULL * 1024ULL)
 
 typedef struct {
@@ -17,6 +18,18 @@ typedef struct {
     size_t capacidade;
     size_t quantidade;
 } MapaID;
+
+static bool multiplicar_seguro_size_t(size_t a, size_t b, size_t* resultado) {
+    if (a == 0 || b == 0) {
+        *resultado = 0;
+        return true;
+    }
+    if (a > SIZE_MAX / b) {
+        return false;
+    }
+    *resultado = a * b;
+    return true;
+}
 
 static unsigned int hash_int(int x) {
     unsigned int u = (unsigned int)x;
@@ -46,7 +59,9 @@ static void liberar_mapa_id(MapaID* m) {
 }
 
 static bool rehash_mapa(MapaID* m) {
-    size_t nova_cap = m->capacidade * 2;
+    size_t nova_cap = 0;
+    if (!multiplicar_seguro_size_t(m->capacidade, 2, &nova_cap)) return false;
+
     EntradaHash* nova = (EntradaHash*)calloc(nova_cap, sizeof(EntradaHash));
     if (!nova) return false;
 
@@ -76,10 +91,14 @@ static int obter_ou_inserir_id(MapaID* m, int id_orig, int** lista_orig_ids, siz
         pos = (pos + 1) & (m->capacidade - 1);
     }
 
+    if (m->quantidade >= (size_t)INT_MAX) return -1;
     int novo_idx = (int)m->quantidade;
+
     if ((size_t)novo_idx >= *cap_ids) {
-        size_t nova_cap = (*cap_ids) * 2;
-        int* tmp = (int*)realloc(*lista_orig_ids, nova_cap * sizeof(int));
+        size_t nova_cap = 0, bytes_alloc = 0;
+        if (!multiplicar_seguro_size_t(*cap_ids, 2, &nova_cap)) return -1;
+        if (!multiplicar_seguro_size_t(nova_cap, sizeof(int), &bytes_alloc)) return -1;
+        int* tmp = (int*)realloc(*lista_orig_ids, bytes_alloc);
         if (!tmp) return -1;
         *lista_orig_ids = tmp;
         *cap_ids = nova_cap;
@@ -93,20 +112,29 @@ static int obter_ou_inserir_id(MapaID* m, int id_orig, int** lista_orig_ids, siz
     return novo_idx;
 }
 
+/* Ordena por origem, destino e peso crescente para manter o menor peso em duplicatas */
 static int cmp_arestas_dedup(const void* a, const void* b) {
     const Aresta* ea = (const Aresta*)a;
     const Aresta* eb = (const Aresta*)b;
     if (ea->origem != eb->origem) return (ea->origem > eb->origem) - (ea->origem < eb->origem);
-    return (ea->destino > eb->destino) - (ea->destino < eb->destino);
+    if (ea->destino != eb->destino) return (ea->destino > eb->destino) - (ea->destino < eb->destino);
+    return (ea->peso > eb->peso) - (ea->peso < eb->peso);
 }
 
-static Grafo* alocar_estrutura_grafo(TipoEstrutura tipo, int num_vertices,
-                                     bool permitir_matriz_grande) {
+Grafo* criar_grafo_vazio(TipoEstrutura tipo, int num_vertices, bool permitir_matriz_grande) {
     if (num_vertices <= 0) return NULL;
 
+    size_t V = (size_t)num_vertices;
     size_t bytes_matriz = 0;
+
     if (tipo == ESTRUTURA_MATRIZ) {
-        bytes_matriz = (size_t)num_vertices * (size_t)num_vertices * sizeof(int);
+        size_t total_celulas = 0;
+        if (!multiplicar_seguro_size_t(V, V, &total_celulas) ||
+            !multiplicar_seguro_size_t(total_celulas, sizeof(int), &bytes_matriz)) {
+            fprintf(stderr, "[ERRO] Overflow de tamanho ao calcular Matriz %dx%d.\n",
+                    num_vertices, num_vertices);
+            return NULL;
+        }
         if (!permitir_matriz_grande && bytes_matriz > LIMITE_MATRIZ_BYTES) {
             fprintf(stderr,
                     "[ERRO] Matriz para %d vertices requer %.2f MB (acima do limite seguro de %.0f MB).\n",
@@ -122,26 +150,30 @@ static Grafo* alocar_estrutura_grafo(TipoEstrutura tipo, int num_vertices,
     g->tipo = tipo;
     g->num_vertices = num_vertices;
     g->num_arestas = 0;
-    g->grau = (int*)calloc((size_t)num_vertices, sizeof(int));
-    g->id_original = (int*)malloc((size_t)num_vertices * sizeof(int));
+    g->grau = (int*)calloc(V, sizeof(int));
+    g->id_original = (int*)malloc(V * sizeof(int));
 
     if (!g->grau || !g->id_original) {
         liberar_grafo(g);
         return NULL;
     }
 
-    g->bytes_alocados = sizeof(Grafo) +
-                        (size_t)num_vertices * sizeof(int) * 2;
+    for (int i = 0; i < num_vertices; i++) {
+        g->id_original[i] = i;
+    }
+
+    g->bytes_alocados = sizeof(Grafo) + V * sizeof(int) * 2;
 
     if (tipo == ESTRUTURA_LISTA) {
-        g->listas_adj = (No**)calloc((size_t)num_vertices, sizeof(No*));
+        g->listas_adj = (No**)calloc(V, sizeof(No*));
         if (!g->listas_adj) {
             liberar_grafo(g);
             return NULL;
         }
-        g->bytes_alocados += (size_t)num_vertices * sizeof(No*);
+        g->bytes_alocados += V * sizeof(No*);
     } else {
-        g->matriz_adj = (int*)calloc((size_t)num_vertices * (size_t)num_vertices, sizeof(int));
+        size_t total_celulas = V * V;
+        g->matriz_adj = (int*)calloc(total_celulas, sizeof(int));
         if (!g->matriz_adj) {
             fprintf(stderr, "[ERRO] Falha de alocacao (OOM) para Matriz %dx%d (%.2f MB).\n",
                     num_vertices, num_vertices, (double)bytes_matriz / (1024.0 * 1024.0));
@@ -154,13 +186,23 @@ static Grafo* alocar_estrutura_grafo(TipoEstrutura tipo, int num_vertices,
     return g;
 }
 
-static bool inserir_aresta_interna(Grafo* g, int u, int v, int peso) {
+bool inserir_aresta(Grafo* g, int u, int v, int peso) {
     if (!g || u < 0 || v < 0 || u >= g->num_vertices || v >= g->num_vertices || u == v) {
         return false;
     }
     if (peso <= 0) peso = 1;
 
     if (g->tipo == ESTRUTURA_LISTA) {
+        for (No* cur = g->listas_adj[u]; cur != NULL; cur = cur->proximo) {
+            if (cur->destino == v) {
+                if (peso < cur->peso) cur->peso = peso;
+                for (No* rev = g->listas_adj[v]; rev != NULL; rev = rev->proximo) {
+                    if (rev->destino == u && peso < rev->peso) rev->peso = peso;
+                }
+                return true;
+            }
+        }
+
         No* n1 = (No*)malloc(sizeof(No));
         No* n2 = (No*)malloc(sizeof(No));
         if (!n1 || !n2) {
@@ -181,6 +223,14 @@ static bool inserir_aresta_interna(Grafo* g, int u, int v, int peso) {
         g->bytes_alocados += 2 * sizeof(No);
     } else {
         size_t V = (size_t)g->num_vertices;
+        int atual = g->matriz_adj[(size_t)u * V + (size_t)v];
+        if (atual > 0) {
+            if (peso < atual) {
+                g->matriz_adj[(size_t)u * V + (size_t)v] = peso;
+                g->matriz_adj[(size_t)v * V + (size_t)u] = peso;
+            }
+            return true;
+        }
         g->matriz_adj[(size_t)u * V + (size_t)v] = peso;
         g->matriz_adj[(size_t)v * V + (size_t)u] = peso;
     }
@@ -191,14 +241,17 @@ static bool inserir_aresta_interna(Grafo* g, int u, int v, int peso) {
     return true;
 }
 
-/* Seleciona N vertices conectados por BFS a partir do no de maior grau (CSR temporario) */
 static int extrair_subgrafo_bfs(int V_total, const Aresta* arestas, int E_total,
                                 int N, int* mapa_sub) {
-    int* graus = (int*)calloc((size_t)V_total, sizeof(int));
-    int* offsets = (int*)malloc(((size_t)V_total + 1) * sizeof(int));
-    int* vizinhos = (int*)malloc((size_t)E_total * 2 * sizeof(int));
-    bool* visitado = (bool*)calloc((size_t)V_total, sizeof(bool));
-    int* fila = (int*)malloc((size_t)V_total * sizeof(int));
+    size_t V = (size_t)V_total;
+    size_t E2 = 0;
+    if (!multiplicar_seguro_size_t((size_t)E_total, 2, &E2)) return -1;
+
+    int* graus = (int*)calloc(V, sizeof(int));
+    int* offsets = (int*)malloc((V + 1) * sizeof(int));
+    int* vizinhos = (int*)malloc((E2 > 0 ? E2 : 1) * sizeof(int));
+    bool* visitado = (bool*)calloc(V, sizeof(bool));
+    int* fila = (int*)malloc(V * sizeof(int));
 
     if (!graus || !offsets || !vizinhos || !visitado || !fila) {
         free(graus); free(offsets); free(vizinhos); free(visitado); free(fila);
@@ -220,12 +273,12 @@ static int extrair_subgrafo_bfs(int V_total, const Aresta* arestas, int E_total,
         offsets[i + 1] = offsets[i] + graus[i];
     }
 
-    int* cursor = (int*)malloc((size_t)V_total * sizeof(int));
+    int* cursor = (int*)malloc(V * sizeof(int));
     if (!cursor) {
         free(graus); free(offsets); free(vizinhos); free(visitado); free(fila);
         return -1;
     }
-    memcpy(cursor, offsets, (size_t)V_total * sizeof(int));
+    memcpy(cursor, offsets, V * sizeof(int));
 
     for (int i = 0; i < E_total; i++) {
         int u = arestas[i].origem;
@@ -237,7 +290,6 @@ static int extrair_subgrafo_bfs(int V_total, const Aresta* arestas, int E_total,
     for (int i = 0; i < V_total; i++) mapa_sub[i] = -1;
 
     int selecionados = 0;
-    /* Comeca pela raiz de maior grau; se a componente for menor que N, continua em outras */
     for (int start_cand = -1; start_cand < V_total && selecionados < N; start_cand++) {
         int s = (start_cand == -1) ? raiz : start_cand;
         if (visitado[s]) continue;
@@ -292,15 +344,24 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
         return NULL;
     }
 
+    int vertices_declarados_header = 0;
     char linha[256];
-    while (fgets(linha, sizeof(linha), arquivo)) {
-        if (linha[0] == '#' || linha[0] == '\n' || linha[0] == '\r') continue;
 
-        int u_orig, v_orig, peso = 1;
+    while (fgets(linha, sizeof(linha), arquivo)) {
+        if (linha[0] == '#') {
+            int n_hdr = 0;
+            if (sscanf(linha, "# Nodes: %d", &n_hdr) == 1 && n_hdr > 0) {
+                vertices_declarados_header = n_hdr;
+            }
+            continue;
+        }
+        if (linha[0] == '\n' || linha[0] == '\r') continue;
+
+        int u_orig = 0, v_orig = 0, peso = 1;
         int campos = sscanf(linha, "%d %d %d", &u_orig, &v_orig, &peso);
         if (campos < 2) continue;
-        if (campos == 2) peso = 1;
-        if (u_orig == v_orig) continue; /* Ignora auto-lacos */
+        if (campos == 2 || peso <= 0) peso = 1;
+        if (u_orig == v_orig) continue;
 
         int u = obter_ou_inserir_id(mapa, u_orig, &ids_orig, &cap_ids);
         int v = obter_ou_inserir_id(mapa, v_orig, &ids_orig, &cap_ids);
@@ -313,8 +374,16 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
         }
 
         if (num_arestas_brutas >= cap_arestas) {
-            cap_arestas *= 2;
-            Aresta* tmp = (Aresta*)realloc(arestas, cap_arestas * sizeof(Aresta));
+            size_t nova_cap = 0, bytes_alloc = 0;
+            if (!multiplicar_seguro_size_t(cap_arestas, 2, &nova_cap) ||
+                !multiplicar_seguro_size_t(nova_cap, sizeof(Aresta), &bytes_alloc)) {
+                fclose(arquivo);
+                liberar_mapa_id(mapa);
+                free(ids_orig);
+                free(arestas);
+                return NULL;
+            }
+            Aresta* tmp = (Aresta*)realloc(arestas, bytes_alloc);
             if (!tmp) {
                 fclose(arquivo);
                 liberar_mapa_id(mapa);
@@ -323,6 +392,7 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
                 return NULL;
             }
             arestas = tmp;
+            cap_arestas = nova_cap;
         }
 
         if (u < v) {
@@ -333,17 +403,32 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
     }
     fclose(arquivo);
 
+    /* Preserva vertices isolados declarados no cabecalho SNAP (# Nodes: X) */
+    if (vertices_declarados_header > (int)mapa->quantidade) {
+        int id_sintetico = -1;
+        while ((int)mapa->quantidade < vertices_declarados_header) {
+            if (obter_ou_inserir_id(mapa, id_sintetico--, &ids_orig, &cap_ids) < 0) {
+                liberar_mapa_id(mapa);
+                free(ids_orig);
+                free(arestas);
+                return NULL;
+            }
+        }
+    }
+
     int V_total = (int)mapa->quantidade;
     liberar_mapa_id(mapa);
 
-    if (V_total == 0 || num_arestas_brutas == 0) {
+    if (V_total == 0) {
         free(ids_orig);
         free(arestas);
         return NULL;
     }
 
-    /* Deduplica arestas (u < v) */
-    qsort(arestas, num_arestas_brutas, sizeof(Aresta), cmp_arestas_dedup);
+    if (num_arestas_brutas > 0) {
+        qsort(arestas, num_arestas_brutas, sizeof(Aresta), cmp_arestas_dedup);
+    }
+
     int E_unicas = 0;
     for (size_t i = 0; i < num_arestas_brutas; i++) {
         if (E_unicas == 0 ||
@@ -372,7 +457,7 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
         }
     }
 
-    Grafo* g = alocar_estrutura_grafo(tipo, V_final, permitir_matriz_grande);
+    Grafo* g = criar_grafo_vazio(tipo, V_final, permitir_matriz_grande);
     if (!g) {
         free(mapa_sub);
         free(ids_orig);
@@ -380,6 +465,7 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
         return NULL;
     }
 
+    bool falha_insercao = false;
     if (mapa_sub) {
         for (int i = 0; i < V_total; i++) {
             if (mapa_sub[i] >= 0) {
@@ -390,19 +476,32 @@ Grafo* carregar_grafo_dataset(const char* nome_arquivo, TipoEstrutura tipo,
             int su = mapa_sub[arestas[i].origem];
             int sv = mapa_sub[arestas[i].destino];
             if (su >= 0 && sv >= 0) {
-                inserir_aresta_interna(g, su, sv, arestas[i].peso);
+                if (!inserir_aresta(g, su, sv, arestas[i].peso)) {
+                    falha_insercao = true;
+                    break;
+                }
             }
         }
         free(mapa_sub);
     } else {
         memcpy(g->id_original, ids_orig, (size_t)V_final * sizeof(int));
         for (int i = 0; i < E_unicas; i++) {
-            inserir_aresta_interna(g, arestas[i].origem, arestas[i].destino, arestas[i].peso);
+            if (!inserir_aresta(g, arestas[i].origem, arestas[i].destino, arestas[i].peso)) {
+                falha_insercao = true;
+                break;
+            }
         }
     }
 
     free(ids_orig);
     free(arestas);
+
+    if (falha_insercao) {
+        fprintf(stderr, "[ERRO] Falha de memoria ao inserir arestas no grafo.\n");
+        liberar_grafo(g);
+        return NULL;
+    }
+
     return g;
 }
 
@@ -435,7 +534,7 @@ int buscar_indice_por_id_original(const Grafo* g, int id_snap) {
 
 Aresta* extrair_arestas_unicas(const Grafo* g, int* qtd_out) {
     *qtd_out = 0;
-    if (!g || g->num_arestas == 0) return NULL;
+    if (!g || g->num_arestas <= 0) return NULL;
 
     Aresta* lista = (Aresta*)malloc((size_t)g->num_arestas * sizeof(Aresta));
     if (!lista) return NULL;

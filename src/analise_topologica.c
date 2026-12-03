@@ -11,8 +11,8 @@ typedef struct {
 } FrameDFS;
 
 ResultadoTarjan identificar_articulacoes_tarjan(const Grafo* g, MetricasExecucao* m, bool verboso) {
-    ResultadoTarjan res = {0, 0, {-1,-1,-1,-1,-1}, {0,0,0,0,0}};
-    if (!g || g->num_vertices == 0) return res;
+    ResultadoTarjan res = {0, 0, {-1, -1, -1, -1, -1}, {0, 0, 0, 0, 0}};
+    if (!g || g->num_vertices <= 0) return res;
 
     double t_ini = tempo_atual_ms();
 
@@ -120,7 +120,6 @@ ResultadoTarjan identificar_articulacoes_tarjan(const Grafo* g, MetricasExecucao
     for (int i = 0; i < V; i++) {
         if (eh_articulacao[i]) {
             res.total_articulacoes++;
-            /* Mantem top 5 articulacoes por grau para relatorio de criticidade */
             int g_i = g->grau[i];
             for (int k = 0; k < 5; k++) {
                 if (g_i > res.top_roteadores_grau[k]) {
@@ -161,36 +160,37 @@ ResultadoTarjan identificar_articulacoes_tarjan(const Grafo* g, MetricasExecucao
     return res;
 }
 
-static int analisar_componentes_pos_ataque(const Grafo* g, int ignorar_idx,
-                                           int* maior_comp_out,
-                                           int* ids_isolados, int max_isolados,
-                                           int* total_isolados_out) {
+static int mapear_componentes(const Grafo* g, int ignorar_idx, int* comp_out) {
     int V = g->num_vertices;
     bool* visitado = (bool*)calloc((size_t)V, sizeof(bool));
     int* fila = (int*)malloc((size_t)V * sizeof(int));
-    int* comp_id = (int*)malloc((size_t)V * sizeof(int));
-    int comps = 0, maior = 0, id_maior = -1;
-    size_t Vs = (size_t)V;
+    if (!visitado || !fila) {
+        free(visitado);
+        free(fila);
+        return -1;
+    }
 
-    for (int i = 0; i < V; i++) comp_id[i] = -1;
+    for (int i = 0; i < V; i++) comp_out[i] = -1;
+
+    int comps = 0;
+    size_t Vs = (size_t)V;
 
     for (int i = 0; i < V; i++) {
         if (i == ignorar_idx || visitado[i]) continue;
-        int c_atual = comps++;
-        int f = 0, t = 0, tam = 0;
+        int id_c = comps++;
+        int f = 0, t = 0;
         visitado[i] = true;
-        comp_id[i] = c_atual;
+        comp_out[i] = id_c;
         fila[t++] = i;
 
         while (f < t) {
             int u = fila[f++];
-            tam++;
             if (g->tipo == ESTRUTURA_LISTA) {
                 for (No* no = g->listas_adj[u]; no != NULL; no = no->proximo) {
                     int v = no->destino;
                     if (v != ignorar_idx && !visitado[v]) {
                         visitado[v] = true;
-                        comp_id[v] = c_atual;
+                        comp_out[v] = id_c;
                         fila[t++] = v;
                     }
                 }
@@ -199,85 +199,116 @@ static int analisar_componentes_pos_ataque(const Grafo* g, int ignorar_idx,
                     if (v != ignorar_idx && !visitado[v] &&
                         g->matriz_adj[(size_t)u * Vs + (size_t)v] > 0) {
                         visitado[v] = true;
-                        comp_id[v] = c_atual;
+                        comp_out[v] = id_c;
                         fila[t++] = v;
                     }
                 }
             }
         }
-        if (tam > maior) {
-            maior = tam;
-            id_maior = c_atual;
-        }
-    }
-
-    /* Se estamos simulando a queda de um no, coleta os vizinhos diretos que ficaram fora da maior componente */
-    if (ignorar_idx >= 0 && ids_isolados && total_isolados_out) {
-        int qtd_iso = 0;
-        for (int i = 0; i < V; i++) {
-            if (i != ignorar_idx && comp_id[i] != id_maior) {
-                /* Verifica se estava na componente principal antes ou mostra amostra dos isolados */
-                if (qtd_iso < max_isolados) {
-                    ids_isolados[qtd_iso] = g->id_original[i];
-                }
-                qtd_iso++;
-            }
-        }
-        *total_isolados_out = qtd_iso;
     }
 
     free(visitado);
     free(fila);
-    free(comp_id);
-    if (maior_comp_out) *maior_comp_out = maior;
     return comps;
 }
 
-void simular_ataque_roteador(const Grafo* g, int id_snap_atacado) {
-    if (!g) return;
+ResultadoAtaque simular_ataque_roteador(const Grafo* g, int id_snap_atacado, bool verboso) {
+    ResultadoAtaque res = {false, false, 0, 0, 0, 0, 0};
+    if (!g || g->num_vertices <= 0) return res;
+
     int idx = buscar_indice_por_id_original(g, id_snap_atacado);
     if (idx < 0) {
-        printf("[AVISO] Roteador SNAP ID %d nao encontrado nesta instancia.\n", id_snap_atacado);
-        return;
+        if (verboso) {
+            printf("[AVISO] Roteador SNAP ID %d nao encontrado nesta instancia.\n", id_snap_atacado);
+        }
+        return res;
+    }
+    res.alvo_encontrado = true;
+
+    int V = g->num_vertices;
+    int* comp_antes = (int*)malloc((size_t)V * sizeof(int));
+    int* comp_depois = (int*)malloc((size_t)V * sizeof(int));
+    if (!comp_antes || !comp_depois) {
+        free(comp_antes);
+        free(comp_depois);
+        return res;
     }
 
-    int maior_antes = 0, maior_depois = 0, total_fora_principal = 0;
-    int amostra_isolados[10];
+    int c_antes = mapear_componentes(g, -1, comp_antes);
+    int c_depois = mapear_componentes(g, idx, comp_depois);
+    if (c_antes < 0 || c_depois < 0) {
+        free(comp_antes);
+        free(comp_depois);
+        return res;
+    }
 
-    int comps_antes = analisar_componentes_pos_ataque(g, -1, &maior_antes, NULL, 0, NULL);
-    int comps_depois = analisar_componentes_pos_ataque(g, idx, &maior_depois,
-                                                       amostra_isolados, 10, &total_fora_principal);
+    res.componentes_antes = c_antes;
+    res.componentes_depois = c_depois;
 
-    int nos_isolados = (maior_antes - 1) - maior_depois;
-    if (nos_isolados < 0) nos_isolados = 0;
+    int comp_alvo = comp_antes[idx];
+    int tam_comp_alvo = 0;
+    for (int i = 0; i < V; i++) {
+        if (comp_antes[i] == comp_alvo) tam_comp_alvo++;
+    }
+    res.tamanho_comp_original = tam_comp_alvo;
 
-    printf("\n--- FASE I: SIMULACAO DE ATAQUE DDoS / QUEDA DE ROTEADOR ---\n");
-    printf("Alvo               : Roteador ID SNAP %d (grau=%d)\n", id_snap_atacado, g->grau[idx]);
-    printf("Componentes antes  : %d (maior componente: %d roteadores)\n", comps_antes, maior_antes);
-    printf("Componentes depois : %d (maior componente: %d roteadores)\n", comps_depois, maior_depois);
-    printf("Impacto direto     : %d roteadores desconectados da componente principal\n", nos_isolados);
+    /* Analisa exclusivamente os nos que pertenciam a componente original do alvo */
+    int* contagem_subcomp = (int*)calloc((size_t)(c_depois > 0 ? c_depois : 1), sizeof(int));
+    if (!contagem_subcomp) {
+        free(comp_antes);
+        free(comp_depois);
+        return res;
+    }
 
-    if (comps_depois > comps_antes) {
-        printf("Status             : PONTO CRITICO (ARTICULACAO CONFIRMADA)\n");
-        /* Lista os vizinhos do alvo que ficaram ilhados em novas componentes */
-        printf("Roteadores ilhados : ");
-        int exibidos = 0;
-        if (g->tipo == ESTRUTURA_LISTA) {
-            for (No* no = g->listas_adj[idx]; no != NULL && exibidos < 10; no = no->proximo) {
-                int viz = no->destino;
-                if (g->grau[viz] == 1) {
-                    printf("ID %d ", g->id_original[viz]);
-                    exibidos++;
+    int maior_sub = 0;
+    int id_maior_sub = -1;
+    for (int i = 0; i < V; i++) {
+        if (i != idx && comp_antes[i] == comp_alvo && comp_depois[i] >= 0) {
+            int sc = comp_depois[i];
+            contagem_subcomp[sc]++;
+            if (contagem_subcomp[sc] > maior_sub) {
+                maior_sub = contagem_subcomp[sc];
+                id_maior_sub = sc;
+            }
+        }
+    }
+
+    res.maior_subcomp_restante = maior_sub;
+    int restantes_comp_alvo = tam_comp_alvo - 1;
+    res.vertices_desconectados_da_comp = (restantes_comp_alvo > maior_sub)
+                                             ? (restantes_comp_alvo - maior_sub)
+                                             : 0;
+    res.eh_articulacao = (c_depois > c_antes);
+
+    if (verboso) {
+        printf("\n--- FASE I: SIMULACAO DE INDISPONIBILIDADE DE ROTEADOR ---\n");
+        printf("Alvo analisado          : Roteador ID SNAP %d (grau=%d)\n",
+               id_snap_atacado, g->grau[idx]);
+        printf("Componente do alvo      : %d roteadores (de %d componentes totais)\n",
+               tam_comp_alvo, c_antes);
+        printf("Componentes pos-queda   : %d (maior subcomponente restante: %d roteadores)\n",
+               c_depois, maior_sub);
+        printf("Impacto na sub-rede     : %d roteadores isolados da sub-rede principal do alvo\n",
+               res.vertices_desconectados_da_comp);
+
+        if (res.eh_articulacao) {
+            printf("Status                  : PONTO CRITICO (ARTICULACAO CONFIRMADA)\n");
+            printf("Amostra de ilhados      : ");
+            int mostrados = 0;
+            for (int i = 0; i < V && mostrados < 10; i++) {
+                if (i != idx && comp_antes[i] == comp_alvo && comp_depois[i] != id_maior_sub) {
+                    printf("ID %d ", g->id_original[i]);
+                    mostrados++;
                 }
             }
+            printf("\n");
+        } else {
+            printf("Status                  : REDUNDANCIA PRESERVADA (Nao particiona a rede)\n");
         }
-        if (exibidos == 0) {
-            for (int i = 0; i < total_fora_principal && i < 10; i++) {
-                printf("ID %d ", amostra_isolados[i]);
-            }
-        }
-        printf("\n");
-    } else {
-        printf("Status             : Rede manteve redundancia na componente.\n");
     }
+
+    free(contagem_subcomp);
+    free(comp_antes);
+    free(comp_depois);
+    return res;
 }
