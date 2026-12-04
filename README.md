@@ -38,3 +38,12 @@ O sistema modela a topologia lógica de uma rede de roteadores de um provedor de
 ├── data/         # Datasets original e ponderado
 ├── docs/         # Artigo científico SBC (.tex) e resultados experimentais (.csv)
 └── Makefile      # Automação de compilação, testes e benchmark
+
+
+Comandos para rodar o projeto
+
+make clean  Limpar os caches para a compilação no make;
+make        Compilar o arquivo para testar e rodar;
+make test    Testar se todas as funções estão corretas;
+make run     Rodar a função main e rodas a Fase I e II do projeto;
+make workbench   Preencher a tabela com os resultados da saída do terminal.
